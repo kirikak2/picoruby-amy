@@ -3,7 +3,8 @@
 The [AMY](https://github.com/shorepine/amy) synthesizer engine for PicoRuby,
 playing through the board's I2S audio output and presented as a
 [picoruby-midi](https://github.com/kirikak2/picoruby-midi) transport, so it is
-driven like any other MIDI device.
+driven like any other MIDI device. Without picoruby-midi it is a
+[picoruby-midibase](#with-picoruby-midibase) sound generator.
 
 AMY (MIT, Brian Whitman and Dan Ellis) covers DX7-style FM, Juno-6 style
 analog, PCM, partials and a piano; it ships 128 DX7 and 128 Juno presets. This
@@ -152,6 +153,33 @@ audible oscs, a load histogram), timed with the CPU cycle counter. Built with
 See AMY's [API reference](https://github.com/shorepine/amy/blob/main/docs/api.md)
 for the parameters.
 
+## With picoruby-midibase
+
+Without picoruby-midi, the engine takes the events of picoruby-midibase
+(mruby only): `AMY::Transport` gets `handle` / `handle_midi`, so a
+`MIDIBASE::Router` can send to it like to `PSG::MIDIController`, and
+`putevent(command, *values)`. The file is `mrblib_midibase/amy_midibase.rb`,
+added by a build that has picoruby-midibase:
+
+```ruby
+conf.gem github: 'kirikak2/picoruby-amy' do |spec|
+  spec.add_dependency 'picoruby-midibase'
+  spec.rbfiles << "#{spec.dir}/mrblib_midibase/amy_midibase.rb"
+end
+```
+
+```ruby
+amy = AMY::Transport.instance
+amy.add_fm(channel: 0, voices: 6, patch: 128)   # the engine plays its parts' channels
+router = MIDIBASE::Router.new
+router.connect(:uart, amy, only: MIDIBASE::CHANNEL_EVENTS)
+Task.new { loop { router.emit(:uart, midi.getevent) } }
+```
+
+`handle_midi` returns false for a command MIDIBASE does not encode (another
+generator's own, say), and `putevent` false for a message AMY does not take
+(SysEx) or while the engine is not running.
+
 ## Building
 
 The engine lives in `lib/amy` (git submodule, pinned). On ESP-IDF build its
@@ -194,8 +222,11 @@ AMY_GEM_set_output_gain(0.5f);
 
 A board with a codec should set the volume on the codec instead.
 
-`trigger` and the note scheduler reach AMY through picoruby-midi's transport
-registry (`MIDI_transport_register`), which this gem joins when it starts.
+`trigger` and the note scheduler reach AMY through the transport registry of
+[picoruby-midi_transport](https://github.com/kirikak2/picoruby-midi_transport)
+(`MIDI_transport_register`), which this gem joins when it starts; the gem
+depends on it, not on picoruby-midi. An ESP-IDF component compiling the port
+adds that gem's `include/` to its include path.
 
 ## License
 

@@ -3,7 +3,8 @@
  *
  * Thin: every method maps onto one AMY_GEM_* call. The Ruby layer in
  * mrblib/amy.rb builds wire messages and owns all the naming.
- * Feature parity with src/mrubyc/amy.c.
+ * Feature parity with src/mrubyc/amy.c, except AMY._write_message, which
+ * only the picoruby-midibase adapter (mrblib_midibase/, mruby only) uses.
  */
 
 #include <math.h>
@@ -13,6 +14,7 @@
 #include <mruby/string.h>
 
 #include "../../include/amy_gem.h"
+#include "midi_packet.h"   /* picoruby-midi_transport */
 
 /* AMY._start -> true / false */
 static mrb_value
@@ -54,6 +56,25 @@ mrb_amy_send_packet(mrb_state *mrb, mrb_value self)
     int ret = AMY_GEM_send_packet((uint8_t)cable, (uint8_t)cin,
                                   (uint8_t)b1, (uint8_t)b2, (uint8_t)b3);
     return mrb_fixnum_value(ret);
+}
+
+static int
+write_packet(void *arg, uint8_t cin, uint8_t b1, uint8_t b2, uint8_t b3)
+{
+    (void)arg;
+    return AMY_GEM_send_packet(0, cin, b1, b2, b3);
+}
+
+/* AMY._write_message(bytes) -> bytes sent, or -1
+ * `bytes` is one whole message as MIDIBASE.encode makes it. */
+static mrb_value
+mrb_amy_write_message(mrb_state *mrb, mrb_value self)
+{
+    mrb_value str;
+    mrb_get_args(mrb, "S", &str);
+    size_t n = RSTRING_LEN(str);
+    int ret = midi_packet_send_message((const uint8_t *)RSTRING_PTR(str), n, write_packet, NULL);
+    return mrb_fixnum_value(ret == 0 ? (mrb_int)n : -1);
 }
 
 /* AMY._bind(synth, channel) -> 0 / -1 (channel -1 = none) */
@@ -202,6 +223,7 @@ mrb_picoruby_amy_gem_init(mrb_state *mrb)
     mrb_define_module_function_id(mrb, m, MRB_SYM(_reset),         mrb_amy_reset,         MRB_ARGS_NONE());
     mrb_define_module_function_id(mrb, m, MRB_SYM(_send),          mrb_amy_send,          MRB_ARGS_REQ(1));
     mrb_define_module_function_id(mrb, m, MRB_SYM(_send_packet),   mrb_amy_send_packet,   MRB_ARGS_REQ(5));
+    mrb_define_module_function_id(mrb, m, MRB_SYM(_write_message), mrb_amy_write_message, MRB_ARGS_REQ(1));
     mrb_define_module_function_id(mrb, m, MRB_SYM(_bind),          mrb_amy_bind,          MRB_ARGS_REQ(2));
     mrb_define_module_function_id(mrb, m, MRB_SYM(_channel_synths), mrb_amy_channel_synths, MRB_ARGS_REQ(1));
     mrb_define_module_function_id(mrb, m, MRB_SYM(_transport_bit), mrb_amy_transport_bit, MRB_ARGS_NONE());
