@@ -705,15 +705,95 @@ static void deliver_to_synth(uint8_t synth, uint8_t *data, uint32_t len)
                                   AMY_UNSET_VALUE((uint32_t)0), NULL, NULL);
 }
 
+/* SysEx to AMY: gathered packet by packet (from whichever task sends it),
+ * and when whole, an AMY wire message -- manufacturer ID 00 03 45 and the
+ * message's text, as AMY's own MIDI input takes it (amy_midi.c,
+ * parse_sysex) -- goes to the engine. Other SysEx is not for AMY. */
+#ifndef AMY_GEM_SYSEX_MAX
+#define AMY_GEM_SYSEX_MAX 4096
+#endif
+static portMUX_TYPE s_sysex_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t *s_sysex;        /* Being gathered (NULL: none) */
+static uint16_t s_sysex_len;
+
+/* A whole SysEx: 0 when it was an AMY message for the engine, else -1 */
+static int sysex_done(const uint8_t *b, uint16_t len)
+{
+    /* F0 00 03 45 <text> F7 */
+    if (len < 6 || b[1] != 0x00 || b[2] != 0x03 || b[3] != 0x45) return -1;
+    uint16_t n = (uint16_t)(len - 5);
+    /* zB (reboot) and zI (ping) are AMYboard's, not the engine's */
+    if (n >= 2 && b[4] == 'z' && (b[5] == 'B' || b[5] == 'I')) return -1;
+    char *text = (char *)malloc(n + 1u);
+    if (text == NULL) return -1;
+    memcpy(text, b + 4, n);
+    text[n] = '\0';
+    int ret = AMY_GEM_send_message(text);
+    free(text);
+    return ret;
+}
+
+static int sysex_packet(uint8_t cin, uint8_t b1, uint8_t b2, uint8_t b3)
+{
+    uint8_t n = (cin == 0x6) ? 2 : (cin == 0x5) ? 1 : 3;
+    const uint8_t b[3] = { b1, b2, b3 };
+    uint8_t *fresh = NULL;
+    if (b1 == 0xF0) {
+        fresh = heap_caps_malloc(AMY_GEM_SYSEX_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (fresh == NULL) fresh = malloc(AMY_GEM_SYSEX_MAX);
+    }
+    uint8_t *left_open = NULL, *too_long = NULL, *done = NULL;
+    uint16_t done_len = 0;
+    bool refused = false;   /* an end with nothing gathered, or too long */
+    portENTER_CRITICAL(&s_sysex_lock);
+    if (b1 == 0xF0) {
+        left_open = s_sysex;   /* its end never came */
+        s_sysex = fresh;
+        s_sysex_len = 0;
+    }
+    if (s_sysex) {
+        if (s_sysex_len + n <= AMY_GEM_SYSEX_MAX) {
+            memcpy(s_sysex + s_sysex_len, b, n);
+            s_sysex_len = (uint16_t)(s_sysex_len + n);
+            if (cin != 0x4) {
+                done = s_sysex;
+                done_len = s_sysex_len;
+                s_sysex = NULL;
+            }
+        } else {
+            too_long = s_sysex;   /* not an AMY message */
+            s_sysex = NULL;
+            refused = true;
+        }
+    } else if (cin != 0x4) {
+        refused = true;
+    }
+    portEXIT_CRITICAL(&s_sysex_lock);
+    free(left_open);
+    free(too_long);
+    int ret = 0;
+    if (done) {
+        ret = sysex_done(done, done_len);
+        free(done);
+    } else if (refused) {
+        ret = -1;   /* the end of one AMY does not take */
+    }
+    return ret;
+}
+
 int AMY_GEM_send_packet(uint8_t cable, uint8_t cin,
                         uint8_t b1, uint8_t b2, uint8_t b3)
 {
     (void)cable;
     if (!s_running) return -1;
 
-    /* USB-MIDI Code Index Number -> MIDI message length. Only channel
-     * voice and single-byte realtime/common messages; SysEx (CIN 0x4-0x7)
-     * is not passed on. */
+    cin &= 0x0F;
+    if (cin == 0x4 || cin == 0x6 || cin == 0x7 || (cin == 0x5 && b1 == 0xF7)) {
+        return sysex_packet(cin, b1, b2, b3);
+    }
+
+    /* USB-MIDI Code Index Number -> MIDI message length: channel voice and
+     * single-byte realtime/common messages (SysEx above). */
     uint32_t len;
     switch (cin & 0x0F) {
     case 0x8: case 0x9: case 0xA: case 0xB: case 0xE:
