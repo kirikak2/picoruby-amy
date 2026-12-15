@@ -59,8 +59,11 @@ int AMY_GEM_send_message(const char *message);
 
 /* Hand one USB-MIDI packet to AMY (the transport's send_packet). A channel
  * message goes to every synth bound to its channel (AMY_GEM_bind_synth),
- * a system message to AMY's own MIDI input. Returns 0, or -1 when not
- * running / not a message AMY takes. */
+ * a system message to AMY's own MIDI input. SysEx is gathered across its
+ * packets; a whole one with AMY's manufacturer ID (F0 00 03 45 <wire
+ * message text> F7) is queued like AMY_GEM_send_message, other SysEx is
+ * ignored (its last packet returns -1). Returns 0, or -1 when not running /
+ * not a message AMY takes. */
 int AMY_GEM_send_packet(uint8_t cable, uint8_t cin,
                         uint8_t b1, uint8_t b2, uint8_t b3);
 

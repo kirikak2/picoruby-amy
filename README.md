@@ -178,7 +178,11 @@ Task.new { loop { router.emit(:uart, midi.getevent) } }
 
 `handle_midi` returns false for a command MIDIBASE does not encode (another
 generator's own, say), and `putevent` false for a message AMY does not take
-(SysEx) or while the engine is not running.
+or while the engine is not running.
+
+SysEx with AMY's manufacturer ID carries an AMY wire message, as AMY's own
+MIDI input takes it: `F0 00 03 45` + the message's text + `F7`
+(`[0xF0, 0, 3, 0x45] + "v0n60l1Z".bytes + [0xF7]`). Other SysEx is ignored.
 
 ## Building
 
